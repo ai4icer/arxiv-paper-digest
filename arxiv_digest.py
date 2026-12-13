@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""arxiv-paper-digest: a daily arXiv digest with TF-IDF ranking and an
+optional full-text paper archive.
+
+What it does
+------------
+1. Fetches the latest papers from the arXiv API for the categories you
+   choose (default: cs.AR, cs.AI, eess.SP).
+2. Ranks them by TF-IDF "centrality" (how strongly each abstract relates
+   to the rest of the day's batch), extracts keywords and related papers,
+   and writes a Markdown digest plus a JSON dump of the full ranking.
+3. Optionally downloads the top-N PDFs, extracts full text with
+   ``pdftotext`` (poppler, if installed), builds an inverted index,
+   bigram statistics and full-text TF-IDF related-paper links, then
+   packs everything into a sha256-verified ``.tar.xz`` archive.
+
+Pure standard library. No API key needed. Designed to run from cron.
+
+Examples
+--------
+    # Digest only, default categories, into ./paper-digest/
+    python3 arxiv_digest.py
+
+    # Custom categories, also archive the top 30 PDFs
+    python3 arxiv_digest.py --categories cs.LG,cs.CL --download-pdfs 30
+
+    # Small test run
+    python3 arxiv_digest.py --categories cs.AR --max-results 5 --top 5
+
+Please respect the arXiv API terms of use: keep the request delay
+(``--delay``, default 10 s between category queries) and identify
+yourself with ``--user-agent`` / the ``ARXIV_DIGEST_USER_AGENT``
+environment variable if you run this regularly.
+"""
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+NS = {"a": "http://www.w3.org/2005/Atom"}
+STOP = set(
+    "the a an and or of to in for with on by is are we our this that from "
+    "as at be can using use used based via model models learning network "
+    "networks data paper method approach results show proposed".split()
+)
+DEFAULT_CATEGORIES = "cs.AR,cs.AI,eess.SP"
+
+
+def log(msg):
+    print(f"{datetime.now(timezone.utc).isoformat()} {msg}", flush=True)
+
+
+# --------------------------------------------------------------------------
+# Fetching
+# --------------------------------------------------------------------------
+
+def fetch_arxiv(category, max_results, user_agent, timeout=60):
+    """Fetch the latest papers in one arXiv category via the public API."""
+    query = urllib.parse.urlencode({
+        "search_query": f"cat:{category}",
+        "start": 0,
+        "max_results": max_results,
+        "sortBy": "submittedDate",
+        "sortOrder": "descending",
+    })
+    req = urllib.request.Request(
+        f"https://export.arxiv.org/api/query?{query}",
+        headers={"User-Agent": user_agent},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        root = ET.fromstring(resp.read())
+    papers = []
+    for entry in root.findall("a:entry", NS):
+        papers.append({
+            "id": entry.findtext("a:id", "", NS).rsplit("/", 1)[-1],
+            "cat": category,
+            "title": " ".join(entry.findtext("a:title", "", NS).split()),
+            "summary": " ".join(entry.findtext("a:summary", "", NS).split()),
+            "authors": [
+                a.findtext("a:name", "", NS)
+                for a in entry.findall("a:author", NS)
+            ][:5],
+        })
+    return papers
+
+
+# --------------------------------------------------------------------------
+# TF-IDF ranking
+# --------------------------------------------------------------------------
+
+def tokens(text):
+    return [w for w in re.findall(r"[a-z][a-z0-9\-]{2,}", text.lower())
+            if w not in STOP]
+
+
+def tfidf_vectors(docs):
+    """docs: list[Counter] -> list of L2-normalized TF-IDF dicts."""
+    df = Counter()
+    for doc in docs:
+        for word in doc:
+            df[word] += 1
+    n = len(docs)
+    vecs = []
+    for doc in docs:
+        vec = {w: (1 + math.log(c)) * math.log((n + 1) / (df[w] + 1))
+               for w, c in doc.items()}
+        norm = math.sqrt(sum(x * x for x in vec.values())) or 1.0
+        vecs.append({w: x / norm for w, x in vec.items()})
+    return vecs
+
+
+def cosine(a, b):
+    if len(a) > len(b):
+        a, b = b, a
+    return sum(x * b.get(w, 0.0) for w, x in a.items())
+
+
+def rank_papers(papers, similarity_threshold=0.25):
+    """Score papers by centrality within the batch; add keywords/related."""
+    docs = [Counter(tokens(p["title"] + " " + p["summary"])) for p in papers]
+    vecs = tfidf_vectors(docs)
+    scores = [0.0] * len(papers)
+    related = [[] for _ in papers]
+    for i in range(len(papers)):
+        for j in range(i + 1, len(papers)):
+            sim = cosine(vecs[i], vecs[j])
+            if sim > similarity_threshold:
+                related[i].append((sim, j))
+                related[j].append((sim, i))
+                scores[i] += sim
+                scores[j] += sim
+    for i, paper in enumerate(papers):
+        top_kw = sorted(vecs[i].items(), key=lambda kv: -kv[1])[:6]
+        paper["keywords"] = [w for w, _ in top_kw]
+        paper["score"] = round(scores[i], 3)
+        paper["related"] = [papers[j]["id"]
+                            for _, j in sorted(related[i], reverse=True)[:3]]
+    return sorted(papers, key=lambda p: -p["score"])
+
+
+# --------------------------------------------------------------------------
+# Digest output
+# --------------------------------------------------------------------------
+
+def write_digest(ranked, output_dir, date, top, categories):
+    output_dir.mkdir(parents=True, exist_ok=True)
+    md_path = output_dir / f"{date}.md"
+    with open(md_path, "w", encoding="utf-8") as f:
+        noun = "category" if len(categories) == 1 else "categories"
+        f.write(f"# arXiv Paper Digest {date}\n\n"
+                f"{len(ranked)} papers from {len(categories)} {noun} "
+                f"({', '.join(categories)}), ranked by topic centrality. "
+                f"Showing top {min(top, len(ranked))}.\n\n")
+        for p in ranked[:top]:
+            f.write(f"## [{p['id']}] {p['title']}\n"
+                    f"- Category {p['cat']} · Keywords "
+                    f"{', '.join(p['keywords'])}\n"
+                    f"- Authors {', '.join(p['authors'])}\n"
+                    f"- Abstract {p['summary'][:400]}...\n"
+                    f"- Related {', '.join(p['related']) or 'none'}\n\n")
+    json_path = output_dir / f"{date}.json"
+    with open(json_path, "w", encoding="utf-8") as f:
+        json.dump(ranked, f, ensure_ascii=False)
+    return md_path, json_path
+
+
+# --------------------------------------------------------------------------
+# Optional PDF archive + full-text index
+# --------------------------------------------------------------------------
+
+def download_pdfs(ranked, work_dir, count, user_agent, max_pdf_mb, delay):
+    index = []
+    for paper in ranked[:count]:
+        url = f"https://arxiv.org/pdf/{paper['id']}"
+        dest = work_dir / (paper["id"].replace("/", "_") + ".pdf")
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": user_agent})
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = resp.read()
+            if len(data) > max_pdf_mb * 1024 * 1024:
+                log(f"pdf {paper['id']}: skipped, {len(data)//1024//1024}MB "
+                    f"> {max_pdf_mb}MB limit")
+                continue
+            dest.write_bytes(data)
+            index.append({
+                "id": paper["id"],
+                "title": paper["title"],
+                "bytes": len(data),
+                "sha256": hashlib.sha256(data).hexdigest(),
+            })
+            log(f"pdf {paper['id']}: {len(data)//1024}KB")
+        except Exception as ex:  # keep going; one bad PDF must not kill the run
+            log(f"pdf {paper['id']} FAILED: {ex}")
+        if delay:
+            time.sleep(delay)
+    return index
+
+
+def build_fulltext_index(index, work_dir):
+    """Extract text (needs pdftotext), build inverted index + related links."""
+    if shutil.which("pdftotext") is None:
+        log("pdftotext not found (install poppler-utils); "
+            "skipping full-text index")
+        return
+    inverted = {}
+    doc_words = []
+    bigram_df = Counter()
+    for item in index:
+        pdf = work_dir / (item["id"].replace("/", "_") + ".pdf")
+        txt = pdf.with_suffix(".txt")
+        result = subprocess.run(
+            ["pdftotext", "-layout", str(pdf), str(txt)],
+            capture_output=True)
+        words = Counter()
+        if result.returncode == 0 and txt.exists():
+            toks = tokens(txt.read_text(errors="ignore"))
+            words = Counter(toks)
+            item["words"] = sum(words.values())
+            for word, count in words.items():
+                if count >= 3:
+                    inverted.setdefault(word, []).append([item["id"], count])
+            bigrams = Counter(zip(toks, toks[1:]))
+            item["top_bigrams"] = [" ".join(b) for b, c in
+                                   bigrams.most_common(50) if c >= 3]
+            for bigram, count in bigrams.items():
+                if count >= 3:
+                    bigram_df[" ".join(bigram)] += 1
+        doc_words.append(words)
+
+    (work_dir / "inverted-index.json").write_text(json.dumps(inverted))
+    (work_dir / "bigram-index.json").write_text(
+        json.dumps(dict(bigram_df.most_common(20000))))
+    log(f"full-text index: {len(inverted)} terms, {len(bigram_df)} bigrams "
+        f"from {len(index)} PDFs")
+
+    # Full-text TF-IDF (terms in >=2 docs, top 1000/doc) -> related papers.
+    df = Counter()
+    for words in doc_words:
+        for word in words:
+            df[word] += 1
+    n = len(doc_words) or 1
+    vecs = []
+    for words in doc_words:
+        vec = {w: (1 + math.log(c)) * math.log((n + 1) / (df[w] + 1))
+               for w, c in words.items() if df[w] >= 2}
+        vec = dict(sorted(vec.items(), key=lambda kv: -kv[1])[:1000])
+        norm = math.sqrt(sum(x * x for x in vec.values())) or 1.0
+        vecs.append({w: x / norm for w, x in vec.items()})
+    related = {}
+    for i, item in enumerate(index):
+        sims = [(round(cosine(vecs[i], vecs[j]), 4), index[j]["id"])
+                for j in range(len(index)) if j != i]
+        related[item["id"]] = [pid for sim, pid in
+                               sorted(sims, reverse=True)[:10] if sim > 0.1]
+    (work_dir / "fulltext-related.json").write_text(json.dumps(related))
+    log(f"full-text related: {len(related)} papers linked")
+
+
+def archive_papers(ranked, archive_dir, date, count, user_agent,
+                   max_pdf_mb, pdf_delay, keep_days):
+    archive_dir.mkdir(parents=True, exist_ok=True)
+    work_dir = archive_dir / f"papers-{date}"
+    work_dir.mkdir(parents=True, exist_ok=True)
+    index = download_pdfs(ranked, work_dir, count, user_agent,
+                          max_pdf_mb, pdf_delay)
+    if not index:
+        log("archive: no PDFs downloaded, skipping")
+        shutil.rmtree(work_dir, ignore_errors=True)
+        return None
+    build_fulltext_index(index, work_dir)
+    (work_dir / "index.json").write_text(
+        json.dumps(index, ensure_ascii=False, indent=1))
+
+    archive_path = archive_dir / f"papers-{date}.tar.xz"
+    with tarfile.open(archive_path, "w:xz") as tar:
+        tar.add(work_dir, arcname=work_dir.name)
+    shutil.rmtree(work_dir)
+
+    digest = hashlib.sha256()
+    with open(archive_path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    Path(str(archive_path) + ".sha256").write_text(
+        f"{digest.hexdigest()}  {archive_path.name}\n")
+    # Integrity check: the archive must list cleanly.
+    with tarfile.open(archive_path, "r:xz") as tar:
+        members = len(tar.getmembers())
+    log(f"paper archive: {len(index)} PDFs, {members} entries -> "
+        f"{archive_path} ({archive_path.stat().st_size//1024//1024}MB), "
+        f"sha256 written, xz verified")
+
+    if keep_days > 0:
+        cutoff = time.time() - keep_days * 86400
+        for old in archive_dir.glob("papers-*.tar.xz*"):
+            if old.stat().st_mtime < cutoff:
+                old.unlink()
+                log(f"rotated out {old.name}")
+    return archive_path
+
+
+# --------------------------------------------------------------------------
+# CLI
+# --------------------------------------------------------------------------
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Daily arXiv digest: TF-IDF-ranked Markdown brief, "
+                    "with an optional full-text PDF archive.")
+    parser.add_argument(
+        "--categories",
+        default=os.environ.get("ARXIV_DIGEST_CATEGORIES", DEFAULT_CATEGORIES),
+        help="comma-separated arXiv categories "
+             f"(default: {DEFAULT_CATEGORIES}; env: ARXIV_DIGEST_CATEGORIES)")
+    parser.add_argument("--max-results", type=int, default=150,
+                        help="papers fetched per category (default: 150)")
+    parser.add_argument("--top", type=int, default=40,
+                        help="papers listed in the Markdown digest "
+                             "(default: 40)")
+    parser.add_argument("--output-dir", type=Path,
+                        default=Path(os.environ.get(
+                            "ARXIV_DIGEST_OUTPUT_DIR", "paper-digest")),
+                        help="digest output directory (default: ./paper-digest)")
+    parser.add_argument("--archive-dir", type=Path,
+                        default=Path(os.environ.get(
+                            "ARXIV_DIGEST_ARCHIVE_DIR", "paper-archive")),
+                        help="PDF archive directory (default: ./paper-archive)")
+    parser.add_argument("--download-pdfs", type=int, default=0, metavar="N",
+                        help="also download and archive the top N PDFs with "
+                             "a full-text index (default: 0 = digest only)")
+    parser.add_argument("--max-pdf-mb", type=int, default=20,
+                        help="skip PDFs larger than this (default: 20)")
+    parser.add_argument("--delay", type=float, default=10,
+                        help="seconds between category API queries; arXiv "
+                             "asks for courtesy delays (default: 10)")
+    parser.add_argument("--pdf-delay", type=float, default=2,
+                        help="seconds between PDF downloads (default: 2)")
+    parser.add_argument("--keep-days", type=int, default=7,
+                        help="delete paper archives older than N days; "
+                             "0 keeps everything (default: 7)")
+    parser.add_argument("--date", default=None, metavar="YYYY-MM-DD",
+                        help="date stamp for output files "
+                             "(default: today, UTC)")
+    parser.add_argument(
+        "--user-agent",
+        default=os.environ.get(
+            "ARXIV_DIGEST_USER_AGENT",
+            "arxiv-paper-digest/1.0 (personal research)"),
+        help="User-Agent sent to arXiv; put your own contact/project here "
+             "if you run this regularly")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    date = args.date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    categories = [c.strip() for c in args.categories.split(",") if c.strip()]
+    start = time.time()
+    log("=== arxiv-paper-digest start ===")
+
+    papers = []
+    for i, category in enumerate(categories):
+        try:
+            got = fetch_arxiv(category, args.max_results, args.user_agent)
+            papers += got
+            log(f"arxiv {category}: {len(got)} papers")
+        except Exception as ex:
+            log(f"arxiv {category} FAILED: {ex}")
+        if i < len(categories) - 1 and args.delay:
+            time.sleep(args.delay)
+
+    seen, unique = set(), []
+    for paper in papers:
+        if paper["id"] not in seen:
+            seen.add(paper["id"])
+            unique.append(paper)
+    if not unique:
+        log("digest: no papers fetched, nothing to do")
+        return 1
+
+    ranked = rank_papers(unique)
+    md_path, json_path = write_digest(ranked, args.output_dir, date,
+                                      args.top, categories)
+    log(f"digest: {len(ranked)} papers -> {md_path} (+ {json_path.name})")
+
+    if args.download_pdfs > 0:
+        archive_papers(ranked, args.archive_dir, date, args.download_pdfs,
+                       args.user_agent, args.max_pdf_mb, args.pdf_delay,
+                       args.keep_days)
+
+    log(f"=== arxiv-paper-digest done in {time.time()-start:.0f}s ===")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
