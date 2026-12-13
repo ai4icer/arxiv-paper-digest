@@ -361,7 +361,29 @@ def parse_args(argv=None):
             "arxiv-paper-digest/1.0 (personal research)"),
         help="User-Agent sent to arXiv; put your own contact/project here "
              "if you run this regularly")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    # Fail fast on nonsense values instead of silently fetching nothing
+    # (or hammering arXiv) from an unattended cron run.
+    if not [c for c in args.categories.split(",") if c.strip()]:
+        parser.error("--categories must name at least one category")
+    if args.max_results < 1:
+        parser.error("--max-results must be >= 1")
+    if args.top < 1:
+        parser.error("--top must be >= 1")
+    if args.download_pdfs < 0:
+        parser.error("--download-pdfs must be >= 0")
+    if args.max_pdf_mb < 1:
+        parser.error("--max-pdf-mb must be >= 1")
+    if args.delay < 0 or args.pdf_delay < 0:
+        parser.error("--delay/--pdf-delay must be >= 0")
+    if args.keep_days < 0:
+        parser.error("--keep-days must be >= 0")
+    if args.date is not None:
+        try:
+            datetime.strptime(args.date, "%Y-%m-%d")
+        except ValueError:
+            parser.error("--date must be a valid YYYY-MM-DD date")
+    return args
 
 
 def main(argv=None):
