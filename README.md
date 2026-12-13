@@ -26,6 +26,7 @@ cron on a small machine.
 git clone https://github.com/ai4icer/arxiv-paper-digest.git
 cd arxiv-paper-digest
 python3 arxiv_digest.py --help
+python3 -m unittest discover -s tests -v   # offline tests, no network
 ```
 
 Requirements: Python 3.8+. For the optional full-text index, install
