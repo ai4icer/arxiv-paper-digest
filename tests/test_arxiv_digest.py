@@ -32,6 +32,57 @@ class TestTokens(unittest.TestCase):
         self.assertNotIn("a", toks)
 
 
+ATOM = b"""<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>http://arxiv.org/abs/2601.00001v2</id>
+    <title>A  New   Paper</title>
+    <summary>Some   abstract text.</summary>
+    <author><name>A. Author</name></author>
+  </entry>
+  <entry>
+    <id>http://arxiv.org/abs/hep-th/9901001v1</id>
+    <title>An Old-Style Paper</title>
+    <summary>Legacy identifier.</summary>
+    <author><name>B. Author</name></author>
+  </entry>
+</feed>"""
+
+
+class TestIdsAndDedupe(unittest.TestCase):
+    def test_normalize_arxiv_id(self):
+        self.assertEqual(
+            ad.normalize_arxiv_id("http://arxiv.org/abs/2601.00001v2"),
+            "2601.00001")
+        # Old-style ids keep their archive prefix.
+        self.assertEqual(
+            ad.normalize_arxiv_id("http://arxiv.org/abs/hep-th/9901001v1"),
+            "hep-th/9901001")
+        self.assertEqual(ad.normalize_arxiv_id("2601.00001"), "2601.00001")
+
+    def test_parse_atom_feed(self):
+        papers = ad.parse_atom_feed(ATOM, "cs.AR")
+        self.assertEqual([p["id"] for p in papers],
+                         ["2601.00001", "hep-th/9901001"])
+        self.assertEqual(papers[0]["title"], "A New Paper")
+        self.assertEqual(papers[0]["cats"], ["cs.AR"])
+
+    def test_dedupe_merges_cross_listed_categories(self):
+        papers = [
+            dict(paper("2601.00001v1", "T", "s", cat="cs.AR"),
+                 cats=["cs.AR"]),
+            dict(paper("2601.00001v2", "T", "s", cat="cs.AI"),
+                 cats=["cs.AI"]),
+            dict(paper("2601.00002", "U", "s", cat="cs.AI"),
+                 cats=["cs.AI"]),
+        ]
+        unique = ad.dedupe_papers(papers)
+        self.assertEqual([p["id"] for p in unique],
+                         ["2601.00001", "2601.00002"])
+        self.assertEqual(unique[0]["cat"], "cs.AR, cs.AI")
+        self.assertEqual(unique[0]["cats"], ["cs.AR", "cs.AI"])
+
+
 class TestRanking(unittest.TestCase):
     def test_central_paper_outranks_outlier(self):
         papers = [
