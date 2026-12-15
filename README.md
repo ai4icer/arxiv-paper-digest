@@ -19,6 +19,11 @@ Every run it:
    and **full-text TF-IDF related-paper links**, then packs everything
    into a sha256-verified `.tar.xz` archive with automatic rotation.
 
+Cross-listed papers (and new versions of a paper already fetched)
+are deduplicated by canonical arXiv id — including old-style ids such
+as `hep-th/9901001` — and the digest shows every category a paper
+appeared in.
+
 Pure Python standard library. No API key. Built to run unattended from
 cron on a small machine.
 

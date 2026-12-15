@@ -68,6 +68,66 @@ def log(msg):
 # Fetching
 # --------------------------------------------------------------------------
 
+def normalize_arxiv_id(raw):
+    """Canonical arXiv id from an Atom ``<id>`` URL or bare id.
+
+    Strips the ``.../abs/`` prefix and any version suffix, so
+    ``http://arxiv.org/abs/2601.00001v2`` -> ``2601.00001`` and the
+    old-style ``http://arxiv.org/abs/hep-th/9901001v1`` ->
+    ``hep-th/9901001`` (the archive prefix is part of the id; taking
+    only the last path segment would lose it and break PDF URLs).
+    Version stripping also makes v1/v2 of one paper deduplicate.
+    """
+    ident = raw.strip()
+    if "/abs/" in ident:
+        ident = ident.split("/abs/", 1)[1]
+    return re.sub(r"(?<=\d)v\d+$", "", ident)
+
+
+def parse_atom_feed(xml_bytes, category):
+    """Parse one arXiv API Atom response into paper dicts (pure)."""
+    root = ET.fromstring(xml_bytes)
+    papers = []
+    for entry in root.findall("a:entry", NS):
+        papers.append({
+            "id": normalize_arxiv_id(entry.findtext("a:id", "", NS)),
+            "cat": category,
+            "cats": [category],
+            "title": " ".join(entry.findtext("a:title", "", NS).split()),
+            "summary": " ".join(entry.findtext("a:summary", "", NS).split()),
+            "authors": [
+                a.findtext("a:name", "", NS)
+                for a in entry.findall("a:author", NS)
+            ][:5],
+        })
+    return papers
+
+
+def dedupe_papers(papers):
+    """Drop duplicates by canonical id, merging category lists.
+
+    The same paper is often cross-listed in several queried
+    categories (or fetched as different versions); keep the first
+    copy, remember every category it appeared in, and show them all
+    in ``cat`` so the digest does not hide the cross-listing.
+    """
+    seen, unique = {}, []
+    for paper in papers:
+        key = normalize_arxiv_id(paper["id"])
+        paper["id"] = key
+        if key not in seen:
+            seen[key] = paper
+            paper.setdefault("cats", [paper["cat"]])
+            unique.append(paper)
+        else:
+            kept = seen[key]
+            for cat in paper.get("cats", [paper["cat"]]):
+                if cat not in kept["cats"]:
+                    kept["cats"].append(cat)
+            kept["cat"] = ", ".join(kept["cats"])
+    return unique
+
+
 def fetch_arxiv(category, max_results, user_agent, timeout=60):
     """Fetch the latest papers in one arXiv category via the public API."""
     query = urllib.parse.urlencode({
@@ -82,20 +142,7 @@ def fetch_arxiv(category, max_results, user_agent, timeout=60):
         headers={"User-Agent": user_agent},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        root = ET.fromstring(resp.read())
-    papers = []
-    for entry in root.findall("a:entry", NS):
-        papers.append({
-            "id": entry.findtext("a:id", "", NS).rsplit("/", 1)[-1],
-            "cat": category,
-            "title": " ".join(entry.findtext("a:title", "", NS).split()),
-            "summary": " ".join(entry.findtext("a:summary", "", NS).split()),
-            "authors": [
-                a.findtext("a:name", "", NS)
-                for a in entry.findall("a:author", NS)
-            ][:5],
-        })
-    return papers
+        return parse_atom_feed(resp.read(), category)
 
 
 # --------------------------------------------------------------------------
@@ -404,11 +451,10 @@ def main(argv=None):
         if i < len(categories) - 1 and args.delay:
             time.sleep(args.delay)
 
-    seen, unique = set(), []
-    for paper in papers:
-        if paper["id"] not in seen:
-            seen.add(paper["id"])
-            unique.append(paper)
+    unique = dedupe_papers(papers)
+    if len(unique) < len(papers):
+        log(f"digest: removed {len(papers) - len(unique)} duplicate "
+            f"papers (cross-listed or new versions)")
     if not unique:
         log("digest: no papers fetched, nothing to do")
         return 1
