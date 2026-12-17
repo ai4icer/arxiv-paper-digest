@@ -125,6 +125,17 @@ class TestDigestOutput(unittest.TestCase):
             self.assertIn("2601.00001", md.read_text())
 
 
+class TestTruncate(unittest.TestCase):
+    def test_short_text_gets_no_ellipsis(self):
+        self.assertEqual(ad.truncate("  short\n abstract. "),
+                         "short abstract.")
+
+    def test_long_text_cut_with_ellipsis(self):
+        out = ad.truncate("word " * 200, limit=50)
+        self.assertTrue(out.endswith("..."))
+        self.assertLessEqual(len(out), 53)
+
+
 class TestCliValidation(unittest.TestCase):
     def test_defaults_parse(self):
         args = ad.parse_args([])
