@@ -203,6 +203,12 @@ def rank_papers(papers, similarity_threshold=0.25):
 # Digest output
 # --------------------------------------------------------------------------
 
+def truncate(text, limit=400):
+    """Collapse whitespace; add an ellipsis only when actually cut."""
+    flat = " ".join(text.split())
+    return flat if len(flat) <= limit else flat[:limit].rstrip() + "..."
+
+
 def write_digest(ranked, output_dir, date, top, categories):
     output_dir.mkdir(parents=True, exist_ok=True)
     md_path = output_dir / f"{date}.md"
@@ -217,7 +223,7 @@ def write_digest(ranked, output_dir, date, top, categories):
                     f"- Category {p['cat']} · Keywords "
                     f"{', '.join(p['keywords'])}\n"
                     f"- Authors {', '.join(p['authors'])}\n"
-                    f"- Abstract {p['summary'][:400]}...\n"
+                    f"- Abstract {truncate(p['summary'])}\n"
                     f"- Related {', '.join(p['related']) or 'none'}\n\n")
     json_path = output_dir / f"{date}.json"
     with open(json_path, "w", encoding="utf-8") as f:
