@@ -60,6 +60,21 @@ STOP = set(
 DEFAULT_CATEGORIES = "cs.AR,cs.AI,eess.SP"
 
 
+def parse_categories(raw):
+    """Split a comma list, trimming blanks and dropping duplicates.
+
+    Order is preserved; a repeated category would otherwise be fetched
+    twice (wasting the courtesy delay) only to be deduplicated later.
+    """
+    seen, out = set(), []
+    for cat in raw.split(","):
+        cat = cat.strip()
+        if cat and cat not in seen:
+            seen.add(cat)
+            out.append(cat)
+    return out
+
+
 def log(msg):
     print(f"{datetime.now(timezone.utc).isoformat()} {msg}", flush=True)
 
@@ -417,7 +432,7 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     # Fail fast on nonsense values instead of silently fetching nothing
     # (or hammering arXiv) from an unattended cron run.
-    if not [c for c in args.categories.split(",") if c.strip()]:
+    if not parse_categories(args.categories):
         parser.error("--categories must name at least one category")
     if args.max_results < 1:
         parser.error("--max-results must be >= 1")
@@ -427,8 +442,11 @@ def parse_args(argv=None):
         parser.error("--download-pdfs must be >= 0")
     if args.max_pdf_mb < 1:
         parser.error("--max-pdf-mb must be >= 1")
-    if args.delay < 0 or args.pdf_delay < 0:
-        parser.error("--delay/--pdf-delay must be >= 0")
+    # NaN slips past a plain "< 0" check and would crash time.sleep()
+    # mid-run; infinity would hang an unattended cron job forever.
+    if not (math.isfinite(args.delay) and math.isfinite(args.pdf_delay)) \
+            or args.delay < 0 or args.pdf_delay < 0:
+        parser.error("--delay/--pdf-delay must be finite and >= 0")
     if args.keep_days < 0:
         parser.error("--keep-days must be >= 0")
     if args.date is not None:
@@ -442,7 +460,7 @@ def parse_args(argv=None):
 def main(argv=None):
     args = parse_args(argv)
     date = args.date or datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    categories = [c.strip() for c in args.categories.split(",") if c.strip()]
+    categories = parse_categories(args.categories)
     start = time.time()
     log("=== arxiv-paper-digest start ===")
 
