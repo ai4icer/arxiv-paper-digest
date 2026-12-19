@@ -61,7 +61,7 @@ python3 arxiv_digest.py --categories cs.AR --max-results 5 --top 5 --delay 0
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--categories` | `cs.AR,cs.AI,eess.SP` | Comma-separated arXiv categories |
+| `--categories` | `cs.AR,cs.AI,eess.SP` | Comma-separated arXiv categories (duplicates are fetched once) |
 | `--max-results` | `150` | Papers fetched per category |
 | `--top` | `40` | Papers listed in the Markdown digest |
 | `--output-dir` | `./paper-digest` | Where `YYYY-MM-DD.md/.json` go |
