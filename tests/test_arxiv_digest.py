@@ -151,5 +151,21 @@ class TestCliValidation(unittest.TestCase):
                 ad.parse_args(argv)
 
 
+class TestParseCategories(unittest.TestCase):
+    def test_trims_blanks_and_drops_duplicates(self):
+        self.assertEqual(
+            ad.parse_categories(" cs.AR, cs.AI ,cs.AR,, eess.SP "),
+            ["cs.AR", "cs.AI", "eess.SP"])
+        self.assertEqual(ad.parse_categories(" , "), [])
+
+
+class TestFiniteDelays(unittest.TestCase):
+    def test_nan_and_inf_delays_rejected(self):
+        for argv in (["--delay", "nan"], ["--delay", "inf"],
+                     ["--pdf-delay", "nan"], ["--pdf-delay", "inf"]):
+            with self.assertRaises(SystemExit, msg=str(argv)):
+                ad.parse_args(argv)
+
+
 if __name__ == "__main__":
     unittest.main()
