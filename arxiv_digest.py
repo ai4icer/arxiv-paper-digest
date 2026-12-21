@@ -250,6 +250,26 @@ def write_digest(ranked, output_dir, date, top, categories):
 # Optional PDF archive + full-text index
 # --------------------------------------------------------------------------
 
+def read_capped(stream, max_bytes, chunk_size=1 << 16):
+    """Read a response body, returning None once it exceeds max_bytes.
+
+    The size limit must bound memory, not just decide afterwards
+    whether to keep the file: reading the whole body first would let
+    one oversized (or endless) response exhaust RAM on the small
+    cron host this tool targets, before --max-pdf-mb ever applies.
+    Stops pulling from the stream as soon as the cap is crossed.
+    """
+    chunks, total = [], 0
+    while True:
+        chunk = stream.read(chunk_size)
+        if not chunk:
+            return b"".join(chunks)
+        total += len(chunk)
+        if total > max_bytes:
+            return None
+        chunks.append(chunk)
+
+
 def download_pdfs(ranked, work_dir, count, user_agent, max_pdf_mb, delay):
     index = []
     for paper in ranked[:count]:
@@ -258,10 +278,10 @@ def download_pdfs(ranked, work_dir, count, user_agent, max_pdf_mb, delay):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": user_agent})
             with urllib.request.urlopen(req, timeout=120) as resp:
-                data = resp.read()
-            if len(data) > max_pdf_mb * 1024 * 1024:
-                log(f"pdf {paper['id']}: skipped, {len(data)//1024//1024}MB "
-                    f"> {max_pdf_mb}MB limit")
+                data = read_capped(resp, max_pdf_mb * 1024 * 1024)
+            if data is None:
+                log(f"pdf {paper['id']}: skipped, exceeds "
+                    f"{max_pdf_mb}MB limit (download aborted at cap)")
                 continue
             dest.write_bytes(data)
             index.append({
