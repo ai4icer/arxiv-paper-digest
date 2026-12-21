@@ -67,7 +67,7 @@ python3 arxiv_digest.py --categories cs.AR --max-results 5 --top 5 --delay 0
 | `--output-dir` | `./paper-digest` | Where `YYYY-MM-DD.md/.json` go |
 | `--archive-dir` | `./paper-archive` | Where `papers-YYYY-MM-DD.tar.xz` goes |
 | `--download-pdfs N` | `0` | Archive top-N PDFs + full-text index (`0` = digest only) |
-| `--max-pdf-mb` | `20` | Skip PDFs larger than this |
+| `--max-pdf-mb` | `20` | Skip PDFs larger than this (download aborts at the cap, so the limit also bounds memory) |
 | `--delay` | `10` | Seconds between category API queries |
 | `--pdf-delay` | `2` | Seconds between PDF downloads |
 | `--keep-days` | `7` | Delete paper archives older than N days (`0` = keep all) |
