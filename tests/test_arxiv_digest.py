@@ -169,3 +169,35 @@ class TestFiniteDelays(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _ChunkStream:
+    """Fake response body serving fixed chunks; counts reads."""
+
+    def __init__(self, chunks):
+        self.chunks = list(chunks)
+        self.reads = 0
+
+    def read(self, _size=-1):
+        self.reads += 1
+        return self.chunks.pop(0) if self.chunks else b""
+
+
+class TestReadCapped(unittest.TestCase):
+    def test_under_cap_returns_full_body(self):
+        stream = _ChunkStream([b"abc", b"def"])
+        self.assertEqual(ad.read_capped(stream, 6), b"abcdef")
+
+    def test_exactly_at_cap_is_kept(self):
+        stream = _ChunkStream([b"abcd"])
+        self.assertEqual(ad.read_capped(stream, 4), b"abcd")
+
+    def test_over_cap_returns_none_and_stops_reading(self):
+        # The cap must bound memory: once crossed, no further chunks
+        # may be pulled from the stream.
+        stream = _ChunkStream([b"abcd", b"efgh", b"ijkl"])
+        self.assertIsNone(ad.read_capped(stream, 5))
+        self.assertEqual(stream.reads, 2)
+
+    def test_empty_body(self):
+        self.assertEqual(ad.read_capped(_ChunkStream([]), 10), b"")
