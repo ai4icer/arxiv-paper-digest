@@ -58,6 +58,16 @@ STOP = set(
     "networks data paper method approach results show proposed".split()
 )
 DEFAULT_CATEGORIES = "cs.AR,cs.AI,eess.SP"
+# arXiv category names: an archive, optionally with a subject class
+# (cs.AR, eess.SP, hep-th, cond-mat.mes-hall, physics.acc-ph).
+# Anything else is rejected before it reaches the API query, where
+# spaces/operators would silently broaden the search
+# (e.g. "cs.AR OR cat:cs.AI" fetched a different digest than asked).
+CATEGORY_RE = re.compile(r"^[A-Za-z][A-Za-z-]*(\.[A-Za-z][A-Za-z-]*)?$")
+# Upper bound on one Atom response body.  The PDF path already caps
+# its reads; the feed path must too, or one oversized/endless
+# response exhausts memory on the small cron host before parsing.
+MAX_FEED_BYTES = 32 * 1024 * 1024
 
 
 def parse_categories(raw):
@@ -92,10 +102,16 @@ def normalize_arxiv_id(raw):
     ``hep-th/9901001`` (the archive prefix is part of the id; taking
     only the last path segment would lose it and break PDF URLs).
     Version stripping also makes v1/v2 of one paper deduplicate.
+    ``/pdf/<id>v2.pdf`` URLs (as copied from a browser) work too.
     """
     ident = raw.strip()
     if "/abs/" in ident:
         ident = ident.split("/abs/", 1)[1]
+    if "/pdf/" in ident:
+        ident = ident.split("/pdf/", 1)[1]
+    ident = ident.split("?", 1)[0].split("#", 1)[0].strip().rstrip("/")
+    if ident.lower().endswith(".pdf"):
+        ident = ident[:-4]
     return re.sub(r"(?<=\d)v\d+$", "", ident)
 
 
@@ -104,15 +120,25 @@ def parse_atom_feed(xml_bytes, category):
     root = ET.fromstring(xml_bytes)
     papers = []
     for entry in root.findall("a:entry", NS):
+        paper_id = normalize_arxiv_id(entry.findtext("a:id", "", NS) or "")
+        if not paper_id:
+            # An id-less entry cannot be deduplicated or downloaded;
+            # keeping it would merge every such entry into one paper
+            # with an empty id (and a broken PDF URL) downstream.
+            continue
         papers.append({
-            "id": normalize_arxiv_id(entry.findtext("a:id", "", NS)),
+            "id": paper_id,
             "cat": category,
             "cats": [category],
-            "title": " ".join(entry.findtext("a:title", "", NS).split()),
-            "summary": " ".join(entry.findtext("a:summary", "", NS).split()),
+            "title": " ".join(
+                (entry.findtext("a:title", "", NS) or "").split()),
+            "summary": " ".join(
+                (entry.findtext("a:summary", "", NS) or "").split()),
             "authors": [
-                a.findtext("a:name", "", NS)
-                for a in entry.findall("a:author", NS)
+                name for name in (
+                    " ".join((a.findtext("a:name", "", NS) or "").split())
+                    for a in entry.findall("a:author", NS))
+                if name
             ][:5],
         })
     return papers
@@ -145,6 +171,10 @@ def dedupe_papers(papers):
 
 def fetch_arxiv(category, max_results, user_agent, timeout=60):
     """Fetch the latest papers in one arXiv category via the public API."""
+    if not CATEGORY_RE.match(category or ""):
+        raise ValueError("invalid arXiv category %r" % (category,))
+    if max_results < 1:
+        raise ValueError("max_results must be >= 1, got %r" % (max_results,))
     query = urllib.parse.urlencode({
         "search_query": f"cat:{category}",
         "start": 0,
@@ -157,7 +187,12 @@ def fetch_arxiv(category, max_results, user_agent, timeout=60):
         headers={"User-Agent": user_agent},
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return parse_atom_feed(resp.read(), category)
+        body = read_capped(resp, MAX_FEED_BYTES)
+    if body is None:
+        raise ValueError(
+            "arXiv feed for %s exceeds %dMB cap, refusing to parse"
+            % (category, MAX_FEED_BYTES // (1024 * 1024)))
+    return parse_atom_feed(body, category)
 
 
 # --------------------------------------------------------------------------
@@ -282,6 +317,12 @@ def download_pdfs(ranked, work_dir, count, user_agent, max_pdf_mb, delay):
             if data is None:
                 log(f"pdf {paper['id']}: skipped, exceeds "
                     f"{max_pdf_mb}MB limit (download aborted at cap)")
+                continue
+            if b"%PDF-" not in data[:1024]:
+                # A 200 response is not always a PDF (HTML notice /
+                # interstitial pages happen); archiving one as .pdf
+                # would poison the full-text index with a fake paper.
+                log(f"pdf {paper['id']}: skipped, response is not a PDF")
                 continue
             dest.write_bytes(data)
             index.append({
@@ -452,8 +493,14 @@ def parse_args(argv=None):
     args = parser.parse_args(argv)
     # Fail fast on nonsense values instead of silently fetching nothing
     # (or hammering arXiv) from an unattended cron run.
-    if not parse_categories(args.categories):
+    categories = parse_categories(args.categories)
+    if not categories:
         parser.error("--categories must name at least one category")
+    invalid = [c for c in categories if not CATEGORY_RE.match(c)]
+    if invalid:
+        parser.error("--categories: invalid arXiv category %s "
+                     "(expected forms like cs.AR, eess.SP, hep-th)"
+                     % ", ".join(repr(c) for c in invalid))
     if args.max_results < 1:
         parser.error("--max-results must be >= 1")
     if args.top < 1:
