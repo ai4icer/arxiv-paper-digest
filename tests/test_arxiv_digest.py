@@ -201,3 +201,95 @@ class TestReadCapped(unittest.TestCase):
 
     def test_empty_body(self):
         self.assertEqual(ad.read_capped(_ChunkStream([]), 10), b"")
+
+
+class TestCategoryValidation(unittest.TestCase):
+    def test_query_injection_categories_rejected(self):
+        # Spaces/operators in a category would broaden the API
+        # search_query beyond what was asked for.
+        for argv in (["--categories", "cs.AR OR cat:cs.AI"],
+                     ["--categories", "cs.AR,cs.AI;rm"],
+                     ["--categories", "cs..AR"],
+                     ["--categories", "../cs.AR"]):
+            with self.assertRaises(SystemExit, msg=str(argv)):
+                ad.parse_args(argv)
+
+    def test_real_category_forms_accepted(self):
+        args = ad.parse_args(
+            ["--categories", "cs.AR,eess.SP,hep-th,cond-mat.mes-hall,"
+                             "physics.acc-ph,stat.ML"])
+        self.assertEqual(len(ad.parse_categories(args.categories)), 6)
+
+    def test_fetch_rejects_invalid_category_before_network(self):
+        with self.assertRaises(ValueError):
+            ad.fetch_arxiv("cs.AR OR cat:cs.AI", 5, "test-agent")
+
+
+class TestMalformedFeedEntries(unittest.TestCase):
+    def test_idless_entries_skipped_not_merged(self):
+        xml = b"""<feed xmlns="http://www.w3.org/2005/Atom">
+          <entry><id></id><title>Ghost one</title></entry>
+          <entry><title>Ghost two, no id element</title></entry>
+          <entry>
+            <id>http://arxiv.org/abs/2601.00001v1</id>
+            <title>Real Paper</title><summary>Abstract.</summary>
+            <author><name></name></author>
+            <author><name>  A.   Author </name></author>
+          </entry>
+        </feed>"""
+        papers = ad.parse_atom_feed(xml, "cs.AR")
+        self.assertEqual([p["id"] for p in papers], ["2601.00001"])
+        self.assertEqual(papers[0]["authors"], ["A. Author"])
+
+    def test_pdf_url_id_normalized(self):
+        self.assertEqual(
+            ad.normalize_arxiv_id(
+                "https://arxiv.org/pdf/2601.00001v2.pdf"),
+            "2601.00001")
+        self.assertEqual(
+            ad.normalize_arxiv_id(
+                "https://arxiv.org/abs/hep-th/9901001v1/"),
+            "hep-th/9901001")
+
+
+class _FakeResponse:
+    """Context-manager response serving a fixed body in chunks."""
+
+    def __init__(self, body):
+        self._stream = _ChunkStream(
+            [body[i:i + 8] for i in range(0, len(body), 8)] or [b""])
+
+    def read(self, size=-1):
+        return self._stream.read(size)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class TestBoundedFeedAndPdfMagic(unittest.TestCase):
+    def test_oversized_feed_refused(self):
+        from unittest import mock
+        with mock.patch.object(ad, "MAX_FEED_BYTES", 16), \
+                mock.patch.object(
+                    ad.urllib.request, "urlopen",
+                    return_value=_FakeResponse(ATOM)):
+            with self.assertRaises(ValueError):
+                ad.fetch_arxiv("cs.AR", 5, "test-agent")
+
+    def test_non_pdf_response_not_archived(self):
+        from unittest import mock
+        ranked = [paper("2601.00001", "T", "s"),
+                  paper("2601.00002", "U", "s")]
+        bodies = [_FakeResponse(b"<html>notice</html>"),
+                  _FakeResponse(b"%PDF-1.7 fake body")]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(ad.urllib.request, "urlopen",
+                                  side_effect=bodies):
+            index = ad.download_pdfs(ranked, Path(tmp), 2,
+                                     "test-agent", 20, 0)
+            self.assertEqual([i["id"] for i in index], ["2601.00002"])
+            self.assertFalse((Path(tmp) / "2601.00001.pdf").exists())
+            self.assertTrue((Path(tmp) / "2601.00002.pdf").exists())
