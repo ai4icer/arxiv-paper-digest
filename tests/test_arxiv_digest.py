@@ -293,3 +293,38 @@ class TestBoundedFeedAndPdfMagic(unittest.TestCase):
             self.assertEqual([i["id"] for i in index], ["2601.00002"])
             self.assertFalse((Path(tmp) / "2601.00001.pdf").exists())
             self.assertTrue((Path(tmp) / "2601.00002.pdf").exists())
+
+
+class TestCanonicalIdValidation(unittest.TestCase):
+    def test_malformed_id_entries_skipped(self):
+        xml = b"""<feed xmlns="http://www.w3.org/2005/Atom">
+          <entry><id>http://arxiv.org/abs/../../etc/passwd</id>
+            <title>Traversal</title></entry>
+          <entry><id>http://arxiv.org/abs/not-a-paper</id>
+            <title>Bogus</title></entry>
+          <entry><id>http://arxiv.org/abs/math.GT/0309136v1</id>
+            <title>Old style with subject class</title></entry>
+          <entry><id>http://arxiv.org/abs/2601.00001v1</id>
+            <title>Real</title></entry>
+        </feed>"""
+        papers = ad.parse_atom_feed(xml, "cs.AR")
+        self.assertEqual([p["id"] for p in papers],
+                         ["math.GT/0309136", "2601.00001"])
+
+    def test_download_skips_noncanonical_id_without_network(self):
+        from unittest import mock
+        ranked = [paper("../../etc/passwd", "T", "s"),
+                  paper("2601.00001", "U", "s")]
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(
+                    ad.urllib.request, "urlopen",
+                    return_value=_FakeResponse(b"%PDF-1.7 fake")) as opened:
+            index = ad.download_pdfs(ranked, Path(tmp), 2,
+                                     "test-agent", 20, 0)
+            self.assertEqual([i["id"] for i in index], ["2601.00001"])
+            self.assertEqual(opened.call_count, 1)
+
+    def test_negative_download_count_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                ad.download_pdfs([], Path(tmp), -1, "test-agent", 20, 0)
