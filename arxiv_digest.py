@@ -64,6 +64,14 @@ DEFAULT_CATEGORIES = "cs.AR,cs.AI,eess.SP"
 # spaces/operators would silently broaden the search
 # (e.g. "cs.AR OR cat:cs.AI" fetched a different digest than asked).
 CATEGORY_RE = re.compile(r"^[A-Za-z][A-Za-z-]*(\.[A-Za-z][A-Za-z-]*)?$")
+# Canonical arXiv ids: new style YYMM.NNNNN, old style
+# archive[.XX]/YYMMNNN (hep-th/9901001, math.GT/0309136).  Feed
+# entries whose id matches neither are not papers this tool can
+# deduplicate or download -- a malformed/hostile id such as
+# "../../etc/passwd" would otherwise flow into the PDF URL path
+# and the archive file name.
+ARXIV_ID_RE = re.compile(
+    r"^(\d{4}\.\d{4,5}|[a-z][a-z-]*(\.[A-Z]{2})?/\d{7})$")
 # Upper bound on one Atom response body.  The PDF path already caps
 # its reads; the feed path must too, or one oversized/endless
 # response exhausts memory on the small cron host before parsing.
@@ -121,10 +129,11 @@ def parse_atom_feed(xml_bytes, category):
     papers = []
     for entry in root.findall("a:entry", NS):
         paper_id = normalize_arxiv_id(entry.findtext("a:id", "", NS) or "")
-        if not paper_id:
-            # An id-less entry cannot be deduplicated or downloaded;
-            # keeping it would merge every such entry into one paper
-            # with an empty id (and a broken PDF URL) downstream.
+        if not ARXIV_ID_RE.match(paper_id):
+            # An id-less or malformed-id entry cannot be deduplicated
+            # or downloaded; keeping it would merge id-less entries
+            # into one ghost paper, and a traversal-shaped id would
+            # flow into the PDF URL path and archive file name.
             continue
         papers.append({
             "id": paper_id,
@@ -306,8 +315,17 @@ def read_capped(stream, max_bytes, chunk_size=1 << 16):
 
 
 def download_pdfs(ranked, work_dir, count, user_agent, max_pdf_mb, delay):
+    if count < 0:
+        # ranked[:-1] would silently download almost everything.
+        raise ValueError("count must be >= 0, got %r" % (count,))
     index = []
     for paper in ranked[:count]:
+        if not ARXIV_ID_RE.match(normalize_arxiv_id(paper["id"])):
+            # Defense in depth: never build a URL/file path from an
+            # id that is not canonical arXiv shape, whatever the
+            # caller put in the ranking.
+            log(f"pdf {paper['id']!r}: skipped, not a canonical arXiv id")
+            continue
         url = f"https://arxiv.org/pdf/{paper['id']}"
         dest = work_dir / (paper["id"].replace("/", "_") + ".pdf")
         try:
