@@ -28,8 +28,11 @@ Unattended-run hardening: category names are validated before they
 reach the API query (a stray `cs.AR OR cat:cs.AI` is rejected, not
 silently broadened), Atom responses are size-capped like PDF
 downloads, feed entries without an id are skipped instead of merging
-into one ghost paper, and a 200 response that is not actually a PDF
-(HTML notice pages happen) is not archived as one.
+into one ghost paper, entries whose id is not canonical arXiv shape
+(`YYMM.NNNNN` or `archive[.XX]/YYMMNNN`) are skipped so a malformed
+id never reaches a PDF URL or archive file name, and a 200 response
+that is not actually a PDF (HTML notice pages happen) is not
+archived as one.
 
 Pure Python standard library. No API key. Built to run unattended from
 cron on a small machine.
