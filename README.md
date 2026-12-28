@@ -2,6 +2,8 @@
 
 English | [简体中文](README.zh-CN.md)
 
+**Project homepage:** https://ai4icer.github.io/arxiv-paper-digest/
+
 A small, dependency-free tool that turns the daily arXiv firehose into a
 ranked reading list — and, optionally, a searchable full-text archive of
 the papers that matter.
