@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>arXiv Paper Digest — the daily firehose, ranked</title>
+<meta name="description" content="Turn the daily arXiv firehose into a ranked reading list: TF-IDF centrality ranking, keywords, related papers, optional searchable PDF archive. Pure Python, zero dependencies, cron-friendly.">
+<link rel="canonical" href="https://ai4icer.github.io/arxiv-paper-digest/">
+<link rel="alternate" hreflang="en" href="https://ai4icer.github.io/arxiv-paper-digest/">
+<link rel="alternate" hreflang="zh-CN" href="https://ai4icer.github.io/arxiv-paper-digest/zh/">
+<link rel="alternate" hreflang="x-default" href="https://ai4icer.github.io/arxiv-paper-digest/">
+<style>
+:root{--bg:#0b0e14;--ink:#f2ead9;--gold:#d8b36a;--mut:#b9b2a2;--acc:#ffb454;--line:#2a2f3a;--card:#12161f}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.75 -apple-system,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;overflow-x:hidden}
+a{color:var(--gold)}header{display:flex;justify-content:space-between;align-items:center;padding:18px 5vw;border-bottom:1px solid var(--line)}
+.wordmark{font-family:Georgia,"Songti SC",serif;font-size:22px;letter-spacing:.04em}.wordmark b{color:var(--gold)}
+nav a{margin-left:22px;color:var(--mut);text-decoration:none;font-size:15px}nav a:hover{color:var(--ink)}
+.hero{display:grid;grid-template-columns:40% 60%;min-height:calc(100vh - 65px);align-items:center;padding:4vh 5vw;gap:2vw}
+.eyebrow{letter-spacing:.28em;font-size:13px;color:var(--gold);text-transform:uppercase}
+h1{font-family:Georgia,"Songti SC",serif;font-weight:500;font-size:clamp(44px,6.2vw,96px);line-height:1.04;margin:.18em 0}
+h1 .l2{color:var(--gold)}
+.lede{color:var(--mut);max-width:34em;font-size:18px}
+.big{font-family:Georgia,serif;font-size:64px;line-height:1;margin-top:36px}.big small{font-size:22px;color:var(--gold)}
+.bigcap{color:var(--mut);font-size:14px;border-top:1px solid var(--line);padding-top:8px;max-width:30em}
+.bigcap .sub{color:var(--gold)}
+.cta{display:inline-block;background:var(--acc);color:#171106;font-weight:700;padding:14px 30px;border-radius:999px;text-decoration:none;margin:28px 18px 0 0}
+.alt{color:var(--ink);text-decoration:none;border-bottom:1px solid var(--gold);padding-bottom:2px}
+.stage{position:relative}canvas{width:100%;height:auto;display:block}
+.figcap{color:var(--mut);font-size:13px;text-align:right}
+main{padding:8vh 5vw;max-width:1180px;margin:auto}
+h2{font-family:Georgia,"Songti SC",serif;font-weight:500;font-size:34px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:22px}
+.card h3{margin:0 0 6px;font-size:19px}.card p{color:var(--mut);margin:0}
+code,pre{font-family:ui-monospace,Menlo,monospace}pre{background:#080a0f;border:1px solid var(--line);border-radius:14px;padding:20px;overflow:auto;color:#e8dfc9}
+footer{display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap;padding:26px 5vw;border-top:1px solid var(--line);color:var(--mut);font-size:13px}
+.star{width:100%;max-width:760px;background:#fff;border-radius:12px}
+@media(max-width:820px){.hero{grid-template-columns:1fr;min-height:0;padding-top:6vh}h1{font-size:52px}.big{font-size:52px}}
+</style>
+</head>
+<body>
+<header><div class="wordmark">arXiv <b>Digest</b></div>
+<nav><a href="https://github.com/ai4icer/arxiv-paper-digest">GitHub</a><a href="zh/" data-lang="zh">中文</a></nav></header>
+
+<section class="hero">
+<div>
+<div class="eyebrow">TF-IDF centrality · pure Python</div>
+<h1>The daily firehose,<br><span class="l2">ranked.</span></h1>
+<p class="lede">Hundreds of new arXiv papers land every morning. This tool fetches your categories, scores every abstract by how central it is to the day's batch, and hands you a short reading list — keywords, related papers, and an optional searchable PDF archive included.</p>
+<div class="big"><span id="count">0</span><small> papers</small></div>
+<div class="bigcap">top 40 per daily digest by default, ranked by TF-IDF centrality<br><span class="sub">27 offline tests · zero dependencies · pure Python</span></div>
+<a class="cta" href="https://github.com/ai4icer/arxiv-paper-digest">Get the digest</a>
+<a class="alt" href="#quickstart">Quickstart ↓</a>
+</div>
+<div class="stage">
+<canvas id="cv" width="900" height="620" aria-label="Paper cards streaming in from the left and settling into a ranked list by relevance"></canvas>
+<div class="figcap">today's batch, sorted by centrality · hover to disturb</div>
+</div>
+</section>
+
+<main>
+<h2>Simple heuristic, honest ranking</h2>
+<div class="grid">
+<div class="card"><h3>Centrality, not hype</h3><p>Abstracts become L2-normalized TF-IDF vectors; a paper's score is the sum of its cosine similarities to the rest of the batch. Papers at the center of the day's topics float up, one-off outliers sink.</p></div>
+<div class="card"><h3>Keywords &amp; neighbours</h3><p>Each entry carries its highest-weight TF-IDF terms and nearest-neighbour related papers — enough to triage without opening a single PDF.</p></div>
+<div class="card"><h3>Deduplicated properly</h3><p>Cross-listings and new versions merge by canonical arXiv id, old-style ids like hep-th/9901001 included, with every category shown.</p></div>
+<div class="card"><h3>Optional full-text archive</h3><p>Download the top-N PDFs, extract text, and build an inverted index, bigram statistics and full-text related links — packed into a sha256-verified .tar.xz with rotation.</p></div>
+<div class="card"><h3>Hardened for cron</h3><p>Category names validated before they reach the API, responses size-capped, malformed ids skipped, HTML notice pages never archived as PDFs. No API key, no dependencies.</p></div>
+<div class="card"><h3>Markdown + JSON out</h3><p>A dated Markdown digest for reading and a JSON dump of the full ranking for whatever you build next.</p></div>
+</div>
+<h2 id="quickstart">Quickstart</h2>
+<pre>git clone https://github.com/ai4icer/arxiv-paper-digest.git
+cd arxiv-paper-digest
+python3 arxiv_digest.py            # default categories -&gt; ./paper-digest/
+python3 arxiv_digest.py --categories cs.AI,cs.LG --top 20</pre>
+<p>Python 3.8+, standard library only. Add one cron line and the ranked list is waiting every morning. Optional PDF text extraction uses poppler's <code>pdftotext</code>; without it, archiving still works.</p>
+<h2>Star history</h2>
+<img class="star" loading="lazy" alt="Star history chart" src="https://api.star-history.com/svg?repos=ai4icer/arxiv-paper-digest&amp;type=Date">
+</main>
+
+<footer><span>ai4ic · MIT</span><span>no embeddings · no LLM · nothing to configure</span></footer>
+
+<script>
+// language: manual memory + first-visit IP switch
+(function(){try{
+var saved=localStorage.getItem('lang');
+document.querySelectorAll('[data-lang]').forEach(function(a){a.addEventListener('click',function(){localStorage.setItem('lang',a.dataset.lang)})});
+if(new URLSearchParams(location.search).get('lang')==='en'){localStorage.setItem('lang','en');return}
+if(saved==='zh'){location.replace('zh/');return}
+if(saved)return;
+var done=false;setTimeout(function(){done=true},1800);
+fetch('https://ipapi.co/json/').then(function(r){return r.json()}).then(function(d){
+ if(done)return;
+ if(['CN','TW','HK','MO','SG'].indexOf(d.country_code)>=0)location.replace('zh/');
+}).catch(function(){});
+}catch(e){}})();
+
+// count-up
+(function(){var el=document.getElementById('count'),t=40,s=null;
+if(matchMedia('(prefers-reduced-motion: reduce)').matches){el.textContent=t;return}
+function step(ts){if(!s)s=ts;var p=Math.min(1,(ts-s)/1400);el.textContent=Math.round(t*(1-Math.pow(1-p,3)));if(p<1)requestAnimationFrame(step)}
+requestAnimationFrame(step)})();
+
+// papers stream in from the left, settle into a ranked list, re-sort each cycle
+(function(){
+var cv=document.getElementById('cv'),ctx=cv.getContext('2d'),W=cv.width,H=cv.height;
+var N=12,rowsY=70,rowH=42,listX=470,listW=400;
+var titles=['cs.AR','cs.AI','eess.SP','cs.LG','cs.CL','stat.ML','cs.CV','eess.AS','cs.RO','math.OC','cs.IT','eess.SY'];
+var items=[],mouse={x:-999,y:-999},cycle=0;
+function newBatch(first){
+ var scores=titles.map(function(){return 0.25+Math.random()*0.75});
+ var order=scores.map(function(s,i){return i}).sort(function(a,b){return scores[b]-scores[a]});
+ var rankOf={};order.forEach(function(idx,r){rankOf[idx]=r});
+ items=titles.map(function(cat,i){
+  var old=items[i];
+  return {cat:cat,score:scores[i],rank:rankOf[i],
+   x:first?-60-Math.random()*260:(old?old.x:listX), y:first?40+Math.random()*(H-80):(old?old.y:rowsY+rankOf[i]*rowH),
+   ox:0,oy:0,vx:0,vy:0,delay:first?i*140:Math.random()*500,t0:performance.now()};
+ });
+}
+newBatch(true);
+setInterval(function(){cycle++;newBatch(false)},6500);
+cv.addEventListener('mousemove',function(e){var r=cv.getBoundingClientRect();
+ mouse.x=(e.clientX-r.left)*W/r.width;mouse.y=(e.clientY-r.top)*H/r.height});
+cv.addEventListener('mouseleave',function(){mouse.x=-999;mouse.y=-999});
+function slot(it){return {x:listX,y:rowsY+it.rank*rowH}}
+function draw(now){
+ ctx.clearRect(0,0,W,H);
+ // faint stream guides from the left
+ ctx.strokeStyle='rgba(216,179,106,.10)';ctx.lineWidth=1;
+ for(var g=0;g<5;g++){ctx.beginPath();ctx.moveTo(0,90+g*110);
+  ctx.bezierCurveTo(220,90+g*110,300,rowsY+ (g*2.4)*rowH,listX-14,rowsY+(g*2.4)*rowH);ctx.stroke()}
+ // list frame
+ ctx.strokeStyle='#2a2f3a';ctx.strokeRect(listX-16,rowsY-34,listW+32,N*rowH+18);
+ ctx.fillStyle='#b9b2a2';ctx.font='13px sans-serif';ctx.textAlign='left';
+ ctx.fillText('ranked digest · top 40 by TF-IDF centrality',listX-4,rowsY-44);
+ items.forEach(function(it){
+  var s=slot(it),p=Math.min(1,Math.max(0,(now-it.t0-it.delay)/1500));
+  var e=1-Math.pow(1-p,3);
+  it.x+=(s.x-it.x)*0.045*e+ (p<1? (s.x-it.x)*0.012:0);
+  it.y+=(s.y-it.y)*0.045*e+ (p<1? (s.y-it.y)*0.012:0);
+  // hover disturbance, springing back (re-sort)
+  var dx=it.x+it.ox-mouse.x,dy=it.y+it.oy-mouse.y,d=Math.hypot(dx,dy);
+  if(d<110&&d>0.1){it.vx+=dx/d*1.6;it.vy+=dy/d*1.6}
+  it.vx+=(-it.ox*0.06-it.vx*0.12);it.vy+=(-it.oy*0.06-it.vy*0.12);
+  it.ox+=it.vx;it.oy+=it.vy;
+ });
+ // draw in rank order so #1 sits on top
+ items.slice().sort(function(a,b){return b.rank-a.rank}).forEach(function(it){
+  var x=it.x+it.ox,y=it.y+it.oy,top=it.rank===0;
+  var settled=Math.hypot(it.x-listX,it.y-(rowsY+it.rank*rowH))<26;
+  ctx.fillStyle=top?'rgba(255,180,84,.16)':'rgba(18,22,31,.92)';
+  ctx.strokeStyle=top?'#ffb454':'#3d465c';ctx.lineWidth=top?1.6:1;
+  var w=settled?listW:150,h=32;
+  ctx.beginPath();ctx.roundRect(x,y-h/2,w,h,8);ctx.fill();ctx.stroke();
+  ctx.fillStyle=top?'#ffb454':'#d8b36a';ctx.font='700 15px Georgia,serif';ctx.textAlign='left';
+  ctx.fillText('#'+(it.rank+1),x+10,y+5);
+  ctx.fillStyle='#f2ead9';ctx.font='14px ui-monospace,Menlo,monospace';
+  ctx.fillText(it.cat,x+52,y+5);
+  if(settled){
+   // relevance bar
+   var bw=(listW-190)*it.score;
+   ctx.fillStyle='rgba(216,179,106,.22)';ctx.fillRect(x+150,y-5,listW-190,10);
+   ctx.fillStyle=top?'#ffb454':'#d8b36a';ctx.fillRect(x+150,y-5,bw,10);
+   ctx.fillStyle='#b9b2a2';ctx.font='12px ui-monospace,Menlo,monospace';ctx.textAlign='right';
+   ctx.fillText(it.score.toFixed(2),x+listW-8,y+4);ctx.textAlign='left';
+  }
+ });
+}
+if(matchMedia('(prefers-reduced-motion: reduce)').matches){
+ items.forEach(function(it){var s=slot(it);it.x=s.x;it.y=s.y;it.delay=0;it.t0=0});
+ draw(1e9);return;
+}
+function frame(ts){draw(ts);requestAnimationFrame(frame)}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
