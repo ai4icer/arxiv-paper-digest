@@ -133,3 +133,7 @@ regularly. See the [arXiv API terms of use](https://info.arxiv.org/help/api/tou.
 ## License
 
 MIT — see [LICENSE](LICENSE).
+
+## Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=ai4icer/arxiv-paper-digest&type=Date)](https://star-history.com/#ai4icer/arxiv-paper-digest&Date)
