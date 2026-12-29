@@ -328,3 +328,23 @@ class TestCanonicalIdValidation(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
                 ad.download_pdfs([], Path(tmp), -1, "test-agent", 20, 0)
+
+
+class TestRankingInputGuards(unittest.TestCase):
+    def test_bad_similarity_threshold_rejected(self):
+        import math
+        papers = [paper("2601.00001", "Alpha beta", "gamma delta")]
+        for bad in (math.nan, math.inf, -0.1, 1.5):
+            with self.assertRaises(ValueError):
+                ad.rank_papers([dict(p) for p in papers],
+                               similarity_threshold=bad)
+
+    def test_negative_truncate_limit_rejected(self):
+        with self.assertRaises(ValueError):
+            ad.truncate("hello world", limit=-1)
+        self.assertEqual(ad.truncate("hello world", limit=5), "hello...")
+
+    def test_negative_top_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                ad.write_digest([], Path(tmp), "2026-01-01", -1, ["cs.AR"])
