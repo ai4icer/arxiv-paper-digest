@@ -237,6 +237,14 @@ def cosine(a, b):
 
 def rank_papers(papers, similarity_threshold=0.25):
     """Score papers by centrality within the batch; add keywords/related."""
+    if not math.isfinite(similarity_threshold) or \
+            not 0.0 <= similarity_threshold <= 1.0:
+        # NaN makes every sim > threshold comparison False, silently
+        # dropping all related links; a negative threshold links
+        # every pair.  Cosine similarity lives in [0, 1] here.
+        raise ValueError(
+            "similarity_threshold must be finite and in [0, 1], got %r"
+            % (similarity_threshold,))
     docs = [Counter(tokens(p["title"] + " " + p["summary"])) for p in papers]
     vecs = tfidf_vectors(docs)
     scores = [0.0] * len(papers)
@@ -264,11 +272,18 @@ def rank_papers(papers, similarity_threshold=0.25):
 
 def truncate(text, limit=400):
     """Collapse whitespace; add an ellipsis only when actually cut."""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+        # A negative limit slices from the end (flat[:-1]) and
+        # still appends an ellipsis, corrupting the abstract.
+        raise ValueError("limit must be an integer >= 0, got %r" % (limit,))
     flat = " ".join(text.split())
     return flat if len(flat) <= limit else flat[:limit].rstrip() + "..."
 
 
 def write_digest(ranked, output_dir, date, top, categories):
+    if isinstance(top, bool) or not isinstance(top, int) or top < 0:
+        # ranked[:-1] would silently show almost every paper.
+        raise ValueError("top must be an integer >= 0, got %r" % (top,))
     output_dir.mkdir(parents=True, exist_ok=True)
     md_path = output_dir / f"{date}.md"
     with open(md_path, "w", encoding="utf-8") as f:

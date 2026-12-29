@@ -34,7 +34,10 @@ into one ghost paper, entries whose id is not canonical arXiv shape
 (`YYMM.NNNNN` or `archive[.XX]/YYMMNNN`) are skipped so a malformed
 id never reaches a PDF URL or archive file name, and a 200 response
 that is not actually a PDF (HTML notice pages happen) is not
-archived as one.
+archived as one. Ranking inputs are validated too: a NaN similarity
+threshold (which silently dropped every related-paper link), a
+negative digest `top` and a negative abstract-truncation limit fail
+fast instead of producing a quietly wrong digest.
 
 Pure Python standard library. No API key. Built to run unattended from
 cron on a small machine.
