@@ -78,6 +78,27 @@ ARXIV_ID_RE = re.compile(
 MAX_FEED_BYTES = 32 * 1024 * 1024
 
 
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _check_date_stamp(date):
+    """Reject anything but a real YYYY-MM-DD stamp.
+
+    The stamp becomes a file name (``<date>.md``, ``papers-<date>/``);
+    the CLI validates it, but library callers could pass a traversal
+    shape such as ``../../x`` and write outside the output/archive
+    directory.  Same defense-in-depth as the canonical-id check.
+    """
+    if not isinstance(date, str) or not DATE_RE.match(date):
+        raise ValueError("date must be YYYY-MM-DD, got %r" % (date,))
+    try:
+        datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        raise ValueError("date must be a real calendar date, got %r"
+                         % (date,))
+    return date
+
+
 def parse_categories(raw):
     """Split a comma list, trimming blanks and dropping duplicates.
 
@@ -281,6 +302,7 @@ def truncate(text, limit=400):
 
 
 def write_digest(ranked, output_dir, date, top, categories):
+    _check_date_stamp(date)
     if isinstance(top, bool) or not isinstance(top, int) or top < 0:
         # ranked[:-1] would silently show almost every paper.
         raise ValueError("top must be an integer >= 0, got %r" % (top,))
@@ -330,9 +352,22 @@ def read_capped(stream, max_bytes, chunk_size=1 << 16):
 
 
 def download_pdfs(ranked, work_dir, count, user_agent, max_pdf_mb, delay):
-    if count < 0:
-        # ranked[:-1] would silently download almost everything.
-        raise ValueError("count must be >= 0, got %r" % (count,))
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        # ranked[:-1] would silently download almost everything; a
+        # float count crashes the slice deep in the run.
+        raise ValueError("count must be an integer >= 0, got %r" % (count,))
+    if isinstance(max_pdf_mb, bool) \
+            or not isinstance(max_pdf_mb, (int, float)) \
+            or not math.isfinite(max_pdf_mb) or max_pdf_mb <= 0:
+        # A non-positive/NaN cap makes read_capped refuse every PDF
+        # (or compare False against NaN) with no hint why.
+        raise ValueError(
+            "max_pdf_mb must be finite and > 0, got %r" % (max_pdf_mb,))
+    if isinstance(delay, bool) or not isinstance(delay, (int, float)) \
+            or not math.isfinite(delay) or delay < 0:
+        # NaN/inf delay crashes or hangs time.sleep() after the first
+        # download, mid-archive, instead of failing before any fetch.
+        raise ValueError("delay must be finite and >= 0, got %r" % (delay,))
     index = []
     for paper in ranked[:count]:
         if not ARXIV_ID_RE.match(normalize_arxiv_id(paper["id"])):
@@ -434,6 +469,11 @@ def build_fulltext_index(index, work_dir):
 
 def archive_papers(ranked, archive_dir, date, count, user_agent,
                    max_pdf_mb, pdf_delay, keep_days):
+    _check_date_stamp(date)
+    if isinstance(keep_days, bool) or not isinstance(keep_days, int) \
+            or keep_days < 0:
+        raise ValueError(
+            "keep_days must be an integer >= 0, got %r" % (keep_days,))
     archive_dir.mkdir(parents=True, exist_ok=True)
     work_dir = archive_dir / f"papers-{date}"
     work_dir.mkdir(parents=True, exist_ok=True)

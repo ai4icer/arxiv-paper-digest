@@ -348,3 +348,31 @@ class TestRankingInputGuards(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):
                 ad.write_digest([], Path(tmp), "2026-01-01", -1, ["cs.AR"])
+
+
+class TestDateAndDownloadGuards(unittest.TestCase):
+    def test_traversal_date_rejected_before_writing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad in ("../../x", "2026/01/01", "2026-1-1", "2026-02-30",
+                        "", None, 20260101):
+                with self.assertRaises(ValueError):
+                    ad.write_digest([], Path(tmp), bad, 1, ["cs.AR"])
+                with self.assertRaises(ValueError):
+                    ad.archive_papers([], Path(tmp), bad, 0, "ua", 20, 0, 7)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+    def test_download_parameter_guards(self):
+        import math
+        with tempfile.TemporaryDirectory() as tmp:
+            for count, mb, delay in ((1.5, 20, 0), (True, 20, 0),
+                                     (1, 0, 0), (1, -5, 0),
+                                     (1, math.nan, 0), (1, 20, math.nan),
+                                     (1, 20, math.inf), (1, 20, -1)):
+                with self.assertRaises(ValueError):
+                    ad.download_pdfs([], Path(tmp), count, "ua", mb, delay)
+
+    def test_negative_keep_days_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(ValueError):
+                ad.archive_papers([], Path(tmp), "2026-01-01", 0, "ua",
+                                  20, 0, -1)
