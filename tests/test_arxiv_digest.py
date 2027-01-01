@@ -371,6 +371,32 @@ class TestDateAndDownloadGuards(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     ad.download_pdfs([], Path(tmp), count, "ua", mb, delay)
 
+    def test_download_canonicalizes_url_and_versioned_ids(self):
+        # The validity check normalized the id but the URL/file name
+        # used the raw string: a browser URL fetched
+        # /pdf/https://arxiv.org/abs/... and wrote a colon-laden
+        # file the full-text index never finds.
+        from unittest import mock
+        ranked = [paper("https://arxiv.org/abs/2601.00001v2", "T", "s"),
+                  paper("hep-th/9901001v1", "U", "s")]
+        urls = []
+
+        def fake_open(req, timeout=None):
+            urls.append(req.full_url)
+            return _FakeResponse(b"%PDF-1.7 fake")
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(ad.urllib.request, "urlopen",
+                                  side_effect=fake_open):
+            index = ad.download_pdfs(ranked, Path(tmp), 2,
+                                     "test-agent", 20, 0)
+            self.assertEqual(urls, ["https://arxiv.org/pdf/2601.00001",
+                                    "https://arxiv.org/pdf/hep-th/9901001"])
+            self.assertEqual([i["id"] for i in index],
+                             ["2601.00001", "hep-th/9901001"])
+            self.assertTrue((Path(tmp) / "2601.00001.pdf").exists())
+            self.assertTrue((Path(tmp) / "hep-th_9901001.pdf").exists())
+
     def test_negative_keep_days_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(ValueError):

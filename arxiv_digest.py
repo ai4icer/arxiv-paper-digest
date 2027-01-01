@@ -370,38 +370,45 @@ def download_pdfs(ranked, work_dir, count, user_agent, max_pdf_mb, delay):
         raise ValueError("delay must be finite and >= 0, got %r" % (delay,))
     index = []
     for paper in ranked[:count]:
-        if not ARXIV_ID_RE.match(normalize_arxiv_id(paper["id"])):
+        # Use the canonical id everywhere below, not just for the
+        # validity check: a caller may hand in a browser URL or a
+        # versioned id ("https://arxiv.org/abs/2601.00001v2"), and
+        # building the PDF URL / file name from that raw string
+        # fetched a nonsense URL and wrote a colon-laden file name
+        # that build_fulltext_index would never look for.
+        paper_id = normalize_arxiv_id(paper["id"])
+        if not ARXIV_ID_RE.match(paper_id):
             # Defense in depth: never build a URL/file path from an
             # id that is not canonical arXiv shape, whatever the
             # caller put in the ranking.
             log(f"pdf {paper['id']!r}: skipped, not a canonical arXiv id")
             continue
-        url = f"https://arxiv.org/pdf/{paper['id']}"
-        dest = work_dir / (paper["id"].replace("/", "_") + ".pdf")
+        url = f"https://arxiv.org/pdf/{paper_id}"
+        dest = work_dir / (paper_id.replace("/", "_") + ".pdf")
         try:
             req = urllib.request.Request(url, headers={"User-Agent": user_agent})
             with urllib.request.urlopen(req, timeout=120) as resp:
                 data = read_capped(resp, max_pdf_mb * 1024 * 1024)
             if data is None:
-                log(f"pdf {paper['id']}: skipped, exceeds "
+                log(f"pdf {paper_id}: skipped, exceeds "
                     f"{max_pdf_mb}MB limit (download aborted at cap)")
                 continue
             if b"%PDF-" not in data[:1024]:
                 # A 200 response is not always a PDF (HTML notice /
                 # interstitial pages happen); archiving one as .pdf
                 # would poison the full-text index with a fake paper.
-                log(f"pdf {paper['id']}: skipped, response is not a PDF")
+                log(f"pdf {paper_id}: skipped, response is not a PDF")
                 continue
             dest.write_bytes(data)
             index.append({
-                "id": paper["id"],
+                "id": paper_id,
                 "title": paper["title"],
                 "bytes": len(data),
                 "sha256": hashlib.sha256(data).hexdigest(),
             })
-            log(f"pdf {paper['id']}: {len(data)//1024}KB")
+            log(f"pdf {paper_id}: {len(data)//1024}KB")
         except Exception as ex:  # keep going; one bad PDF must not kill the run
-            log(f"pdf {paper['id']} FAILED: {ex}")
+            log(f"pdf {paper_id} FAILED: {ex}")
         if delay:
             time.sleep(delay)
     return index
